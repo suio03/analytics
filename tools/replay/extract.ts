@@ -62,6 +62,9 @@ export interface Extracted {
 
 type Click = Extract<Interaction, { kind: 'click' | 'rage_click' }>
 
+/** The node id of a tap a native app reported (Custom tag `tap`): no node in the mirror. */
+const TAP = -1
+
 interface Burst {
   click: Click
   id: number
@@ -237,6 +240,26 @@ export function extract(loads: RrwebEvent[][]): Extracted | undefined {
             name: payload.name,
             ...(payload.props && typeof payload.props === 'object' && { props: payload.props }),
           })
+        } else if (d.tag === 'tap' && typeof payload.label === 'string' && payload.label) {
+          // A native app has no document: it names the control it tapped (and the part of the
+          // screen it sits in). Taps on one control in a burst are a rage click; whether the
+          // screen reacted is not known, so a tap is never called dead.
+          const target: Target = {
+            tag: 'button',
+            label: payload.label,
+            interactive: true,
+            ...(typeof payload.in === 'string' && payload.in && { section: payload.in }),
+          }
+          if (burst && burst.id === TAP && ts - burst.last <= BURST_MS && sameTarget(target, burst.click.target)) {
+            burst.count++
+            burst.last = ts
+            continue
+          }
+          closeBurst()
+          pause(ts)
+          const click: Click = { t: at(ts), kind: 'click', target }
+          timeline.push(click)
+          burst = { click, id: TAP, at: ts, x: 0, y: 0, last: ts, count: 1, reacted: true }
         } else if (d.tag === 'error') {
           timeline.push({
             t: at(ts),

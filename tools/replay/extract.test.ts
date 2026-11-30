@@ -179,6 +179,38 @@ describe('extract', () => {
       ].join('\n'),
     )
   })
+  it('reads a native app session: screens as pages, named taps as clicks', () => {
+    const app = (start: number, ...rest: [number, Omit<RrwebEvent, 'timestamp'>][]): RrwebEvent[] => [
+      { type: 4, timestamp: T0 + start, data: { href: 'https://shop.test/app/ios/create', width: 390, height: 844 } },
+      { type: 2, timestamp: T0 + start, data: { node: { type: 0, id: 1, childNodes: [] }, initialOffset: { top: 0, left: 0 } } },
+      ...rest.map(([at, e]) => ({ ...e, timestamp: T0 + start + at })),
+    ]
+    const r = extract([
+      app(
+        0,
+        [0, custom('event', { name: 'app_session', props: { platform: 'ios', build: '14' } })],
+        [1000, custom('tap', { label: 'idea_theme_kids', in: 'idea' })],
+        [3000, custom('tap', { label: 'make_storyboard' })],
+        [3200, custom('tap', { label: 'make_storyboard' })],
+        [3400, custom('tap', { label: 'make_storyboard' })],
+        [4000, custom('nav', { href: 'https://shop.test/app/ios/project/storyboard' })],
+        [9000, custom('tap', { label: 'render_open' })],
+        [30_000, custom('error', { message: 'quote: timeout', source: 'api' })],
+      ),
+    ])
+    expect(renderTimeline(r?.timeline ?? [])).toBe(
+      [
+        '00:00  page /app/ios/create (4s)',
+        '00:00  event app_session platform=ios build=14',
+        '00:01  click button "idea_theme_kids" in idea',
+        '00:03  rage click ×3 button "make_storyboard"',
+        '00:04  page /app/ios/project/storyboard (26s)',
+        '00:09  click button "render_open"',
+        '00:30  error "quote: timeout" (api)',
+      ].join('\n'),
+    )
+    expect(r?.counts.dead_clicks).toBe(0)
+  })
   it('lists analytics events the site mirrored into the recording', () => {
     const r = extract([
       load(0, [500, custom('event', { name: 'checkout_click', props: { sku: 'pack_240' } })], idle(2000)),
