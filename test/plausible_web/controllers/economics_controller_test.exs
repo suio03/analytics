@@ -135,8 +135,10 @@ defmodule PlausibleWeb.EconomicsControllerTest do
     assert html =~ "newref"
     assert html =~ "$18.27"
     assert html =~ "5.0×"
-    assert html =~ "Day (UTC)"
-    assert html =~ "Profit · 56 days"
+    assert html =~ "last 56 UTC days"
+    assert html =~ "Last 90 Days"
+    refute html =~ "Custom Range"
+    refute html =~ "period=last_month"
     refute html =~ "never-render-this-token"
 
     settings = get(conn, "/economics.example/economics/settings") |> html_response(200)
@@ -159,8 +161,9 @@ defmodule PlausibleWeb.EconomicsControllerTest do
       params = Plug.Conn.Query.decode(conn.query_string)
       assert params["days"] == "7"
 
+      # The longest window the page offers, so every period comes from one (cached) export.
       assert String.to_integer(params["since"]) ==
-               Plausible.Economics.Report.since("Etc/UTC", 7)
+               Plausible.Economics.Report.since("Etc/UTC", 180)
 
       Req.Test.json(conn, %{
         "format" => 2,
@@ -209,12 +212,15 @@ defmodule PlausibleWeb.EconomicsControllerTest do
       })
     end)
 
-    html = get(conn, "/economics.example/economics?days=7") |> html_response(200)
+    html = get(conn, "/economics.example/economics?period=7d") |> html_response(200)
     assert html =~ ~s(data-economics-section="quotas")
     assert html =~ ~s(data-economics-section="usage")
-    assert html =~ ~s("kinds":["Video"])
-    assert html =~ ~r/"rows":\[\[\d,0,0,0.42,0.0\]\]/
-    assert html =~ "All 7 days"
+    assert html =~ "Spent on"
+    assert html =~ "1 account · $0.42 each"
+    assert html =~ "1 sign-up · 0 orders"
+    assert html =~ "Last 7 Days"
+    assert html =~ "Custom Range"
+    assert html =~ "period=last_month"
 
     full_at =
       (midnight + 3600 * 3)
@@ -226,7 +232,7 @@ defmodule PlausibleWeb.EconomicsControllerTest do
     assert html =~ "Melbourne time (00:00 UTC)"
     assert html =~ "Also full yesterday"
     assert html =~ "Not full yesterday"
-    assert html =~ ~s(data-economics-section="daily" data-collapsed-default="true")
+    refute html =~ ~s(data-economics-section="daily")
     assert html =~ ~s(data-economics-section="payers" data-collapsed-default="true")
     assert html =~ ~s(data-economics-section="summary" data-collapsed-default="false")
     assert html =~ "120 left · 20% used"
@@ -236,14 +242,30 @@ defmodule PlausibleWeb.EconomicsControllerTest do
     assert html =~ "Creator monthly · iOS"
     assert html =~ "372"
     assert html =~ "-$9.50"
-    assert html =~ "Day (UTC)"
+    assert html =~ ~s(data-payer-row data-source="google")
+    assert html =~ "data-payer-pager"
     start = PlausibleWeb.EconomicsView.utc_day_start("Australia/Melbourne")
-    assert html =~ "from #{start} Melbourne"
-    assert html =~ "UTC days · a day starts at #{start} Melbourne time"
+    assert html =~ "(UTC days) · a day starts at #{start} Melbourne time"
     assert html =~ "There&#39;s An AI For That"
     assert html =~ "$0.42"
     assert html =~ "so far"
-    assert html =~ ~s(data-economics-section="daily")
+
+    # Another period is computed from the kept export: the app is not asked again.
+    Req.Test.stub(__MODULE__, fn _ -> flunk("the export should come from memory") end)
+    html = get(conn, "/economics.example/economics?period=yesterday") |> html_response(200)
+    assert html =~ "No model cost"
+
+    # Refresh asks the app again and goes back to the same period.
+    test = self()
+
+    Req.Test.stub(__MODULE__, fn conn ->
+      send(test, :asked)
+      Req.Test.json(conn, %{"users" => [], "costs" => [], "orders" => []})
+    end)
+
+    conn = get(conn, "/economics.example/economics?period=yesterday&refresh=1")
+    assert redirected_to(conn) == "/economics.example/economics?period=yesterday"
+    assert_received :asked
   end
 
   test "a refused token shows an error", %{conn: conn, site: site} do
@@ -274,7 +296,7 @@ defmodule PlausibleWeb.EconomicsControllerTest do
     assert html_response(conn2, 422) =~ "blank"
 
     Req.Test.stub(__MODULE__, fn conn ->
-      assert %{"days" => "28"} = Plug.Conn.Query.decode(conn.query_string)
+      assert %{"days" => "30"} = Plug.Conn.Query.decode(conn.query_string)
       Req.Test.json(conn, @report)
     end)
 

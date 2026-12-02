@@ -1,6 +1,6 @@
 # Site economics
 
-The private `/:domain/economics` page shows what a site's free users cost against what its sign-ups pay. The site's own app computes the report. This page stores where to fetch it, fetches it on every open, and renders it. Nothing is stored here except the endpoint.
+The private `/:domain/economics` page shows what a site's free users cost against what its sign-ups pay. The site's own app computes the report. This page stores where to fetch it, fetches it, and renders it. Nothing is stored here except the endpoint; the app's last answer is kept in memory for 5 minutes (never on disk), so changing the period doesn't ask the app again. **Refresh** asks it now.
 
 ## Connect
 
@@ -15,7 +15,7 @@ The app exports facts: its accounts, what each one cost and what they paid. Only
 
 ## Export format (format 2)
 
-`GET <url>?days=N&since=<unix seconds>&format=2` with `Authorization: Bearer <token>`. `since` is the first moment (00:00 UTC) of the window's first day; return everything from then on (cap it at about 200 days back). `days` is for format 1 apps. JSON:
+`GET <url>?days=N&since=<unix seconds>&format=2` with `Authorization: Bearer <token>`. `since` is always 00:00 UTC 180 days back (the longest period the page offers, so one answer serves every period); return everything from then on (cap it at about 200 days back). `days` is for format 1 apps: the days from the period's first day until today. JSON:
 
 - `format`: `2`, `generatedAt` (ISO time), `notes`: what the app's cost does and doesn't include (strings, shown under the tables)
 - `users`: accounts created since `since`: `id`, `at` (unix seconds), `guest` (anonymous account, counted in cost but not as a sign-up), first touch `source` (utm_source / ?ref=), `medium`, `campaign`, `referrer` (host), `landing`, `tracked` (`false` for accounts from before the app recorded first touches), `platform` (`web`, `ios`, `android`, or null)
@@ -28,20 +28,31 @@ Fields beyond these are ignored, so an app can add facts before the page uses th
 
 Source groups: `source` when set; else the referrer, with sign-in redirects (`accounts.*`, `appleid.apple.com`) as direct, any `google.` host as `google`, `*bing.com` as `bing`, other hosts without `www.`; else `(before tracking)` when `tracked` is false, else `(direct or unknown)`.
 
-The window is the last N UTC days including today (7, 28, 90 or 180; 28 by default). The summary covers the whole window; by-day rows include days with no activity, and today is marked "so far". Weeks start on Monday 00:00 UTC, and a week is full once 30 days have passed since it ended.
+## Period
+
+One menu at the top sets the period for the whole page, with the dashboard's names: Today, Yesterday, Last 7 Days, Last 30 Days (the default), Month to Date, Last Month, Last 90 Days, Last 180 Days, or a custom range of two dates. It is in the URL (`?period=7d`, `?period=custom&from=2026-11-03&to=2026-11-20`; the older `?days=N` still works). Days are UTC days, so Today here is not the dashboard's Today in the site's timezone. Nothing reaches further back than 180 days (`lib/plausible/economics/period.ex`).
+
+What a period means in each section:
+
+- **Summary** and **Model cost**: what happened on those days (cost, orders, revenue, sign-ups).
+- **By source** and **By sign-up week**: the accounts that signed up on those days, followed until now: their free cost, and their revenue within 30 days of sign-up. A period that ended a while ago keeps its full payback.
+- **Paying users**: accounts with a paid order on those days.
+- **Free quota today** is always the current UTC day.
+
+Weeks start on Monday 00:00 UTC, and a week is full once 30 days have passed since it ended.
 
 ## Format 1 (app-computed, deprecated)
 
-An app that ignores `format` and returns `daily`, `weeks` and `sources` is shown as it computed them, in UTC days. Keys: `generatedAt`, `days`, `cohortDays`, `notes`; `daily`: `day`, `signups`, `freeUsd`, `paidUsd`, `orders`, `firstOrders`, `revenue`, newest first; `weeks` and `sources`: `key`, `signups`, `buyers`, `freeUsd`, `revenue`, `freePerSignup`, `revenuePerSignup`, `payback`, weeks also `age`.
+An app that ignores `format` and returns `daily`, `weeks` and `sources` is shown as it computed them, in UTC days. It can only report the last N days, so the menu leaves out Yesterday, Last Month and the custom range. Keys: `generatedAt`, `days`, `cohortDays`, `notes`; `daily`: `day`, `signups`, `freeUsd`, `paidUsd`, `orders`, `firstOrders`, `revenue`, newest first; `weeks` and `sources`: `key`, `signups`, `buyers`, `freeUsd`, `revenue`, `freePerSignup`, `revenuePerSignup`, `payback`, weeks also `age`.
 
 ## Page
 
 **Free quota today** shows, when the app exports `freeQuotas`, how much of each free daily quota is used in the current UTC day and how long until the 00:00 UTC reset: a bar per quota (amber from 80%, red and "Full" with the time it filled), then the last 7 UTC days with each quota's use and the time it filled. These are the same UTC days as the rest of the page, so today's quota use and today's by-day row cover the same hours. Times (fill time, reset, payers' last activity, last update) are shown in the site's timezone.
 
-**Model cost: free and paying users** sums the exported costs for the days the viewer picks: Today, Yesterday, 7 days, 28 days, the page's whole window, or any two dates inside the window (UTC days; to go further back, widen the page's window). It shows what free users and paying users cost, how many accounts that was and the cost per account, a bar per day, and, when the app exports `kind`, a table of what the cost was spent on. A cost is a paying user's from that account's first paid order on. Calls without an account count in the cost but not in the accounts. The report carries the rows per day, account index and kind (`usage`, no account ids), and the page sums them in the browser, so changing the period does not ask the app again.
+**Model cost: free and paying users** shows, for the period, what free users and paying users cost, how many accounts that was and the cost per account, a bar per day (hover one for that day's cost, sign-ups, orders and revenue; today is marked "so far"), and, when the app exports `kind`, a table of what the cost was spent on. A cost is a paying user's from that account's first paid order on. Calls without an account count in the cost but not in the accounts.
 
-**Paying users** lists accounts with a paid order in the window (lifetime totals), most paid first: country (billing, else sign-up), source, payments and refunds, credits used and left, model cost and margin (paid minus model cost), days from sign-up to first payment, and last activity. Its tiles: paying users and how many paid for the first time, paid per user, repeat buyers (two or more payments), total margin and unused credits. The section shows only when the app exports `payers`. Emails are shown, so the page stays owners and admins only.
+**Paying users** lists accounts with a paid order in the period (lifetime totals), most paid first, 15 a page, with a filter by source: country (billing, else sign-up), source, payments and refunds, credits used and left, model cost and margin (paid minus model cost), days from sign-up to first payment, and last activity. Its tiles cover the whole period whatever the filter: paying users and how many paid for the first time, paid per user, repeat buyers (two or more payments), total margin and unused credits. The section shows only when the app exports `payers`. Paging and the filter happen in the browser. Emails are shown, so the page stays owners and admins only.
 
 Payback is colored red below 1× and amber below 3×, only for weeks that have had their full window and sources with at least 10 sign-ups.
 
-Sections (summary, by source, by sign-up week, by day) can be reordered by dragging the handle beside each heading, or by focusing it and pressing the arrow keys. The order is kept in the viewer's browser (`localStorage`, key `economics-section-order`) and is the same on every site.
+Sections can be reordered by dragging the handle beside each heading, or by focusing it and pressing the arrow keys. The order is kept in the viewer's browser (`localStorage`, key `economics-section-order`) and is the same on every site.

@@ -139,6 +139,47 @@ defmodule Plausible.Economics.ReportTest do
            |> Map.fetch!("age") == 30
   end
 
+  test "a period that has ended: its own days, and its sign-ups followed until now" do
+    report = Report.build(@raw, "Etc/UTC", ~D[2026-11-04], ~D[2026-11-05], @now)
+
+    assert %{"days" => 2, "from" => "2026-11-04", "to" => "2026-11-05"} = report
+    assert [%{"day" => "2026-11-05"}, %{"day" => "2026-11-04", "signups" => 2}] = report["daily"]
+    # The order on Nov 8 is outside the period...
+    assert Enum.all?(report["daily"], &(&1["revenue"] == 0))
+    # ...but it is revenue of an account that signed up in it.
+    google = Enum.find(report["sources"], &(&1["key"] == "google"))
+    assert %{"signups" => 1, "buyers" => 1, "revenue" => 20.0} = google
+    refute Enum.any?(report["sources"], &(&1["key"] == "taaft"))
+
+    assert %{
+             "free" => 3.0,
+             "paid" => 0,
+             "freeAccounts" => 2,
+             "paidAccounts" => 0,
+             "labelled" => false,
+             "kinds" => [%{"label" => "Other", "free" => 3.0}]
+           } = report["usage"]
+  end
+
+  test "payers of a period that has ended: an order in it, not one after it" do
+    since = at(~U[2026-11-04 00:00:00Z])
+    until = at(~U[2026-11-06 00:00:00Z])
+
+    row = fn id, first, last ->
+      %{"id" => id, "firstPaidAt" => at(first), "lastPaidAt" => at(last)}
+    end
+
+    rows = [
+      row.("between", ~U[2026-10-01 00:00:00Z], ~U[2026-11-09 00:00:00Z]),
+      row.("after", ~U[2026-11-07 00:00:00Z], ~U[2026-11-07 00:00:00Z]),
+      row.("first", ~U[2026-11-05 00:00:00Z], ~U[2026-11-09 00:00:00Z])
+    ]
+
+    paid = Report.payers(rows, since, until, MapSet.new(["between"]))
+    assert paid |> Enum.map(& &1["id"]) |> Enum.sort() == ["between", "first"]
+    assert Enum.find(paid, &(&1["id"] == "first"))["new"]
+  end
+
   test "source keys" do
     assert Report.source_key(%{"source" => "chatgpt.com", "referrer" => "x.com"}) == "chatgpt.com"
     assert Report.source_key(%{"source" => " ", "referrer" => "www.bing.com"}) == "bing"

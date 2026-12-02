@@ -55,21 +55,69 @@ defmodule Plausible.Economics do
     |> Repo.insert_or_update()
   end
 
+  @cache :economics_exports
+
   @doc """
-  The report for the last `days` local days in `tz`, or `{:error, reason}`. Apps that export raw
-  data (format 2) get `since` and their export is computed here; a format 1 app computes the report
-  itself from `days` (UTC days) and it is shown as is.
+  The report for the UTC days `from`..`to`, or `{:error, reason}`. An app that exports raw data
+  (format 2) is always asked for the longest window the page offers and its export is kept in
+  memory for a few minutes, so changing the period computes the report here without asking the
+  app again; `refresh: true` asks it anyway. A format 1 app computes the report itself for the
+  last `days` UTC days (from `from` until today) and it is shown as is.
   """
   # Days and weeks are UTC ones, the same days the apps reset their free quotas on; `tz` (the
   # site's timezone) is only for showing times and when a UTC day starts there.
-  def fetch(%Source{} = source, days \\ 28, tz \\ "Etc/UTC") do
+  def fetch(%Source{} = source, %Date{} = from, %Date{} = to, tz \\ "Etc/UTC", opts \\ []) do
+    now = System.os_time(:second)
+    days = max(Date.diff(Date.utc_today(), from) + 1, 1)
+
+    with {:ok, body} <- export(source, days, opts[:refresh] == true) do
+      if Report.raw?(body),
+        do: {:ok, body |> Report.build("Etc/UTC", from, to, now) |> Map.put("timezone", tz)},
+        else: {:ok, Map.put(body, "timezone", tz)}
+    end
+  end
+
+  # The app's answer, from memory when it is fresh. A raw export covers every period, so it is
+  # kept under one key; a report the app computed is kept per `days`. Saving the endpoint again
+  # changes `updated_at`, so an old endpoint's answer is never served.
+  defp export(source, days, refresh?) do
+    raw_key = {source.id, source.updated_at, :raw}
+    days_key = {source.id, source.updated_at, days}
+    cached = if !refresh?, do: cached(raw_key) || cached(days_key)
+
+    case cached do
+      nil ->
+        with {:ok, body} <- request(source, days) do
+          Plausible.Cache.Adapter.put(
+            @cache,
+            if(Report.raw?(body), do: raw_key, else: days_key),
+            body
+          )
+
+          {:ok, body}
+        end
+
+      body ->
+        {:ok, body}
+    end
+  end
+
+  defp cached(key) do
+    if Process.whereis(@cache), do: Plausible.Cache.Adapter.get(@cache, key)
+  end
+
+  defp request(source, days) do
     opts = Application.get_env(:plausible, __MODULE__, [])
 
     case Req.get(
            [
              url: source.url,
              headers: [{"authorization", "Bearer #{source.token}"}],
-             params: [days: days, since: Report.since("Etc/UTC", days), format: 2],
+             params: [
+               days: days,
+               since: Report.since("Etc/UTC", Plausible.Economics.Period.max_days()),
+               format: 2
+             ],
              receive_timeout: 30_000,
              retry: false,
              redirect: false
@@ -77,12 +125,12 @@ defmodule Plausible.Economics do
          ) do
       {:ok, %{status: 200, body: %{} = body}} when is_map_key(body, "users") ->
         if Report.raw?(body),
-          do: {:ok, body |> Report.build("Etc/UTC", days) |> Map.put("timezone", tz)},
+          do: {:ok, body},
           else: {:error, "The endpoint did not return a cost report."}
 
       {:ok, %{status: 200, body: %{"daily" => d, "weeks" => w, "sources" => s} = body}}
       when is_list(d) and is_list(w) and is_list(s) ->
-        {:ok, Map.put(body, "timezone", tz)}
+        {:ok, body}
 
       {:ok, %{status: 200}} ->
         {:error, "The endpoint did not return a cost report."}

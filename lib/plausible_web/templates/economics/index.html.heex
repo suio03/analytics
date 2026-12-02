@@ -5,32 +5,33 @@
       <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
         What free users cost against what sign-ups pay.
         <span :if={@report}>
-          Updated <%= generated(@report["generatedAt"], @report["timezone"]) %> · last <%= @report[
-            "days"
-          ] %> UTC days · a day starts at <%= utc_day_start(@report["timezone"]) %> <%= tz_label(
+          Updated <%= generated(@report["generatedAt"], @report["timezone"]) %> · <%= period_days(
+            @report,
+            @period
+          ) %> · a day starts at <%= utc_day_start(@report["timezone"]) %> <%= tz_label(
             @report["timezone"]
           ) %> time
         </span>
       </p>
     </div>
     <div class="flex items-center gap-4 text-sm">
-      <span :if={@source} class="flex gap-2">
-        <a
-          :for={d <- [7, 28, 90, 180]}
-          href={path(@site, "?days=#{d}")}
-          aria-current={if d == @days, do: "page"}
-          class={
-            if d == @days,
-              do: "font-semibold text-indigo-600 dark:text-indigo-400",
-              else: "text-gray-500 hover:text-indigo-600"
-          }
-        >
-          <%= d %>d
-        </a>
-      </span>
+      <a
+        :if={@source}
+        href={period_path(@site, @period, refresh: true)}
+        title="Ask the app again now (answers are kept for 5 minutes)"
+        class="text-gray-500 hover:text-indigo-600 dark:hover:text-indigo-400"
+      >
+        Refresh
+      </a>
       <a href={path(@site, "/settings")} class="font-medium text-indigo-600 dark:text-indigo-400">
         Endpoint
       </a>
+      <.period_picker
+        :if={@source}
+        site={@site}
+        period={@period}
+        limited={@report != nil and @report["format"] != 2}
+      />
     </div>
   </div>
 
@@ -52,7 +53,6 @@
   <div :if={@report}>
     <% totals = Plausible.Economics.totals(@report["daily"]) %>
     <% cohort_days = @report["cohortDays"] %>
-    <% window = "#{@report["days"]} days" %>
     <% tz = @report["timezone"] %>
     <% fq = @report["freeQuotas"] %>
     <% mature = Plausible.Economics.mature_payback(@report["weeks"], cohort_days) %>
@@ -62,19 +62,19 @@
           "grid grid-cols-2 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 divide-x divide-gray-100 dark:divide-gray-700",
           if(mature, do: "lg:grid-cols-5", else: "lg:grid-cols-4")
         ]}>
+          <.stat label="Free cost" value={usd(totals.free)} note={"#{totals.signups} sign-ups"} />
+          <.stat label="Revenue" value={usd(totals.revenue)} note="All paid orders" />
           <.stat
-            label={"Free cost · #{window}"}
-            value={usd(totals.free)}
-            note={"#{totals.signups} sign-ups"}
-          />
-          <.stat label={"Revenue · #{window}"} value={usd(totals.revenue)} note="All paid orders" />
-          <.stat
-            label={"Profit · #{window}"}
+            label="Profit"
             value={usd(totals.profit)}
             value_class={if(totals.profit < 0, do: "text-red-600 dark:text-red-400")}
             note={"Revenue − free cost − paying users' cost (#{usd(totals.paid)})"}
           />
-          <.stat label="Free cost ÷ revenue" value={pct(totals.share)} note={window} />
+          <.stat
+            label="Free cost ÷ revenue"
+            value={pct(totals.share)}
+            note="Free users' cost per dollar paid"
+          />
           <.stat
             :if={mature}
             label="Payback · full cohorts"
@@ -142,12 +142,12 @@
       </.section>
 
       <.section :if={@report["usage"]} id="usage" title="Model cost: free and paying users">
-        <.usage usage={@report["usage"]} />
+        <.usage usage={@report["usage"]} daily={@report["daily"]} today={@report["today"]} />
       </.section>
 
       <.section id="sources" title="By source">
         <p class="text-xs text-gray-500 dark:text-gray-400 mb-3">
-          First-touch source of each sign-up. Revenue within <%= cohort_days %> days of sign-up.
+          First-touch source of the period's sign-ups. Their free cost until now, and their revenue within <%= cohort_days %> days of sign-up.
         </p>
         <% split = Plausible.Economics.split_sources(@report["sources"]) %>
         <div class="rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 overflow-x-auto">
@@ -198,7 +198,7 @@
 
       <.section id="weeks" title="By sign-up week">
         <p class="text-xs text-gray-500 dark:text-gray-400 mb-3">
-          Weeks start Monday. A week is still filling until every sign-up has had <%= cohort_days %> days.
+          The period's sign-ups by week (weeks start Monday). A week is still filling until every sign-up has had <%= cohort_days %> days.
         </p>
         <div class="rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 overflow-x-auto">
           <table class="w-full text-sm text-left tabular-nums">
@@ -237,12 +237,12 @@
 
       <.section :if={@report["payers"]} id="payers" title="Paying users" collapsed>
         <p class="text-xs text-gray-500 dark:text-gray-400 mb-3">
-          Accounts with a paid order in the last <%= window %>. Payments and margin are lifetime totals; margin is what they paid minus their model cost (hover for cost and credits).
+          Accounts with a paid order in this period. Payments and margin are lifetime totals; margin is what they paid minus their model cost (hover for cost and credits).
         </p>
         <% ps = Plausible.Economics.payers_summary(@report["payers"]) %>
         <div class="grid grid-cols-2 lg:grid-cols-4 mb-4 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 divide-x divide-gray-100 dark:divide-gray-700">
           <.stat
-            label={"Paying users · #{window}"}
+            label="Paying users"
             value={Integer.to_string(ps.count)}
             note={"#{ps.new} paid for the first time"}
           />
@@ -254,6 +254,7 @@
             note={"#{ps.credits_left} credits still unused"}
           />
         </div>
+        <.payer_filter payers={@report["payers"]} />
         <div class="rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 overflow-x-auto">
           <table class="w-full text-sm text-left tabular-nums">
             <thead class="bg-gray-50 dark:bg-gray-850 text-xs text-gray-500 dark:text-gray-400">
@@ -271,10 +272,10 @@
             <tbody class="divide-y divide-gray-100 dark:divide-gray-700">
               <tr :if={@report["payers"] == []}>
                 <td colspan="6" class="px-5 py-6 text-center text-gray-500">
-                  No paid orders in these <%= window %>.
+                  No paid orders in this period.
                 </td>
               </tr>
-              <tr :for={r <- @report["payers"]}>
+              <tr :for={r <- @report["payers"]} data-payer-row data-source={r["source"]}>
                 <td class="px-5 py-3">
                   <div class="font-medium whitespace-nowrap" title={r["id"]}>
                     <%= r["email"] || r["id"] %>
@@ -316,48 +317,7 @@
             </tbody>
           </table>
         </div>
-      </.section>
-
-      <.section id="daily" title="By day" collapsed>
-        <div class="rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 overflow-x-auto">
-          <table class="w-full text-sm text-left tabular-nums">
-            <thead class="bg-gray-50 dark:bg-gray-850 text-xs text-gray-500 dark:text-gray-400">
-              <tr>
-                <th class="px-5 py-3">
-                  Day (UTC)
-                  <span :if={tz_label(tz) != "UTC"} class="font-normal">
-                    · from <%= utc_day_start(tz) %> <%= tz_label(tz) %>
-                  </span>
-                </th>
-                <th class="px-4 py-3 text-right">Sign-ups</th>
-                <th class="px-4 py-3 text-right">Free cost</th>
-                <th class="px-4 py-3 text-right">Paying users' cost</th>
-                <th class="px-4 py-3 text-right">Orders</th>
-                <th class="px-4 py-3 text-right">First orders</th>
-                <th class="px-4 py-3 text-right">Revenue</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-gray-100 dark:divide-gray-700">
-              <tr :for={r <- @report["daily"]}>
-                <td class="px-5 py-3 font-medium whitespace-nowrap">
-                  <%= r["day"] %>
-                  <span
-                    :if={r["day"] == @report["today"]}
-                    class="ml-1 text-xs font-normal text-gray-500"
-                  >
-                    so far
-                  </span>
-                </td>
-                <td class="px-4 py-3 text-right"><%= r["signups"] %></td>
-                <td class="px-4 py-3 text-right"><%= usd(r["freeUsd"]) %></td>
-                <td class="px-4 py-3 text-right"><%= usd(r["paidUsd"]) %></td>
-                <td class="px-4 py-3 text-right"><%= r["orders"] %></td>
-                <td class="px-4 py-3 text-right"><%= r["firstOrders"] %></td>
-                <td class="px-4 py-3 text-right"><%= usd(r["revenue"]) %></td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+        <.payer_pager />
       </.section>
     </div>
     <.reorder_script />

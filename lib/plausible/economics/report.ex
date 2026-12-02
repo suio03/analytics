@@ -23,14 +23,20 @@ defmodule Plausible.Economics.Report do
     midnight(Date.add(today, 1 - days), tz)
   end
 
-  @doc "The report in the shape the page renders (same keys as a format 1 report)."
-  def build(raw, tz, days, now \\ System.os_time(:second)) do
+  @doc """
+  The report in the shape the page renders (same keys as a format 1 report) for the local days
+  `from`..`to`. Summary, days and model cost count what happened on those days. Sources and weeks
+  are the accounts that signed up on them, followed until now (their cost, and their revenue
+  within the cohort window), so a period that ended a while ago doesn't cut its payback short.
+  """
+  def build(raw, tz, %Date{} = from, %Date{} = to, now) do
     today = local_date(now, tz)
-    start = Date.add(today, 1 - days)
-    since = midnight(start, tz)
+    since = midnight(from, tz)
+    until = midnight(Date.add(to, 1), tz)
+    within = fn at -> at >= since and at < until end
 
     users =
-      for u <- raw["users"], num(u["at"]) >= since do
+      for u <- raw["users"], within.(num(u["at"])) do
         %{
           id: u["id"],
           at: num(u["at"]),
@@ -40,10 +46,12 @@ defmodule Plausible.Economics.Report do
         }
       end
 
+    # From the period's first day on: the period's accounts keep costing and paying after it ends.
     costs =
       for c <- raw["costs"], num(c["at"]) >= since do
         %{
           user: c["user"],
+          at: num(c["at"]),
           date: local_date(num(c["at"]), tz),
           kind: blank_to_nil(c["kind"]),
           free: num(c["free"]),
@@ -62,63 +70,65 @@ defmodule Plausible.Economics.Report do
         }
       end
 
+    period_costs = Enum.filter(costs, &within.(&1.at))
+    period_orders = Enum.filter(orders, &within.(&1.at))
     guests = Enum.count(users, & &1.guest)
+    days = Date.diff(to, from) + 1
 
     %{
       "format" => 2,
       "generatedAt" => raw["generatedAt"],
       "days" => days,
+      "from" => Date.to_iso8601(from),
+      "to" => Date.to_iso8601(to),
       "timezone" => tz,
       "today" => Date.to_iso8601(today),
       "cohortDays" => @cohort_days,
-      "notes" => notes(raw["notes"], guests, days),
-      "daily" => daily(start, today, users, costs, orders),
-      "usage" => usage(start, today, costs),
+      "notes" => notes(raw["notes"], guests),
+      "daily" => daily(from, to, users, period_costs, period_orders),
+      "usage" => usage(period_costs),
       "weeks" => weeks(users, costs, orders, tz, now),
       "sources" => sources(users, costs, orders),
-      "payers" => payers(raw["payers"], since),
+      "payers" => payers(raw["payers"], since, until, MapSet.new(period_orders, & &1.user)),
       "freeQuotas" => free_quotas(raw["freeQuotas"], now)
     }
   end
 
+  def build(raw, tz, days, now) when is_integer(days) do
+    today = local_date(now, tz)
+    build(raw, tz, Date.add(today, 1 - days), today, now)
+  end
+
   @doc """
-  Model cost per day, account and kind, for the page's "Model cost" section, which sums it in the
-  browser for the days the viewer picks: `days` (ISO dates, oldest first), `kinds` (labels the app
-  gave its costs; "Other" for costs without one), `labelled` (the app names kinds at all) and
-  `rows` of `[day index, account index or -1, kind index, free USD, paid USD]`. Accounts are
-  indexes only, so no ids reach the page.
+  Model cost of a period for the page's "Model cost" section: what free and paying users cost,
+  how many accounts that was (calls without an account count in the cost, not in the accounts),
+  and what it was spent on (`kinds`, most first; the app's labels, "Other" for costs without one;
+  `labelled` says the app names kinds at all).
   """
-  def usage(start, today, costs) do
-    dates = Enum.to_list(Date.range(start, today))
-    day_index = dates |> Enum.with_index() |> Map.new()
-    kind_of = fn c -> c.kind || "Other" end
-    kinds = costs |> Enum.map(kind_of) |> Enum.uniq() |> Enum.sort()
-    kind_index = kinds |> Enum.with_index() |> Map.new()
-
-    user_index =
+  def usage(costs) do
+    accounts = fn key ->
       costs
-      |> Enum.map(& &1.user)
-      |> Enum.reject(&is_nil/1)
-      |> Enum.uniq()
-      |> Enum.with_index()
-      |> Map.new()
+      |> Enum.filter(&(&1.user != nil and Map.get(&1, key) > 0))
+      |> Enum.uniq_by(& &1.user)
+      |> length()
+    end
 
-    rows =
+    kinds =
       costs
-      |> Enum.filter(&Map.has_key?(day_index, &1.date))
-      |> Enum.group_by(
-        &{day_index[&1.date], Map.get(user_index, &1.user, -1), kind_index[kind_of.(&1)]}
-      )
-      |> Enum.map(fn {{day, user, kind}, cs} ->
-        [day, user, kind, Float.round(sum(cs, :free) / 1, 4), Float.round(sum(cs, :paid) / 1, 4)]
+      |> Enum.group_by(&(&1.kind || "Other"))
+      |> Enum.map(fn {kind, cs} ->
+        %{"label" => kind, "free" => sum(cs, :free), "paid" => sum(cs, :paid)}
       end)
-      |> Enum.sort()
+      |> Enum.filter(&(&1["free"] + &1["paid"] > 0))
+      |> Enum.sort_by(&{-(&1["free"] + &1["paid"]), &1["label"]})
 
     %{
-      "days" => Enum.map(dates, &Date.to_iso8601/1),
+      "free" => sum(costs, :free),
+      "paid" => sum(costs, :paid),
+      "freeAccounts" => accounts.(:free),
+      "paidAccounts" => accounts.(:paid),
       "kinds" => kinds,
-      "labelled" => Enum.any?(costs, & &1.kind),
-      "rows" => rows
+      "labelled" => Enum.any?(costs, & &1.kind)
     }
   end
 
@@ -183,12 +193,22 @@ defmodule Plausible.Economics.Report do
   defp quota_date(_), do: nil
 
   @doc """
-  Accounts that paid within the window (any paid order since `since`), with the app's lifetime
-  totals, most paid first. Nil when the app doesn't export payers.
+  Accounts that paid within the period, with the app's lifetime totals, most paid first: a paid
+  order of theirs falls in it (`paid_in_period`, ids from the exported orders), or their first or
+  last payment does (which also covers an order that was refunded since). Nil when the app doesn't
+  export payers.
   """
-  def payers(rows, since) when is_list(rows) do
+  def payers(rows, since, until \\ nil, paid_in_period \\ MapSet.new())
+
+  def payers(rows, since, until, paid_in_period) when is_list(rows) do
+    within = fn at -> is_number(at) and at >= since and (until == nil or at < until) end
+
     rows
-    |> Enum.filter(&(is_map(&1) and num(&1["lastPaidAt"]) >= since))
+    |> Enum.filter(
+      &(is_map(&1) and
+          (MapSet.member?(paid_in_period, &1["id"]) or within.(&1["lastPaidAt"]) or
+             within.(&1["firstPaidAt"])))
+    )
     |> Enum.map(fn p ->
       credits = if is_map(p["credits"]), do: p["credits"], else: %{}
       billing = country(p["billingCountry"])
@@ -214,7 +234,7 @@ defmodule Plausible.Economics.Report do
         "usd" => usd,
         "refunds" => num(p["refunds"]),
         "refundedUsd" => num(p["refundedUsd"]),
-        "new" => num(p["firstPaidAt"]) >= since,
+        "new" => within.(p["firstPaidAt"]),
         "daysToPay" =>
           if(is_number(p["firstPaidAt"]) and is_number(p["at"]),
             do: max(div(p["firstPaidAt"] - p["at"], @day), 0)
@@ -232,7 +252,7 @@ defmodule Plausible.Economics.Report do
     |> Enum.sort_by(&{-&1["usd"], -&1["lastPaidAt"]})
   end
 
-  def payers(_, _), do: nil
+  def payers(_, _, _, _), do: nil
 
   defp country(c) when is_binary(c) do
     c = c |> String.trim() |> String.upcase()
@@ -274,12 +294,12 @@ defmodule Plausible.Economics.Report do
     end
   end
 
-  defp daily(start, today, users, costs, orders) do
+  defp daily(start, last, users, costs, orders) do
     users = Enum.group_by(users, & &1.date)
     costs = Enum.group_by(costs, & &1.date)
     orders = Enum.group_by(orders, & &1.date)
 
-    for date <- Date.range(today, start, -1) do
+    for date <- Date.range(last, start, -1) do
       u = Map.get(users, date, [])
       c = Map.get(costs, date, [])
       o = Map.get(orders, date, [])
@@ -355,7 +375,7 @@ defmodule Plausible.Economics.Report do
     end)
   end
 
-  defp notes(app_notes, guests, days) do
+  defp notes(app_notes, guests) do
     List.wrap(app_notes) ++
       [
         "Cohort revenue: paid orders within #{@cohort_days} days of sign-up, before payment fees.",
@@ -363,7 +383,7 @@ defmodule Plausible.Economics.Report do
       ] ++
       if guests > 0,
         do: [
-          "Free cost includes #{guests} guests from these #{days} days who have not signed in; they are not counted as sign-ups, so per sign-up includes their share."
+          "Free cost includes #{guests} guests from this period who have not signed in; they are not counted as sign-ups, so per sign-up includes their share."
         ],
         else: []
   end

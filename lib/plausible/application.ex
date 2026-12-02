@@ -33,6 +33,11 @@ defmodule Plausible.Application do
         ttl_check_interval: :timer.minutes(5),
         global_ttl: :timer.minutes(60)
       ),
+      # Apps' Economics exports (lib/plausible/economics.ex), so changing the period is instant.
+      Plausible.Cache.Adapter.child_spec(:economics_exports, :cache_economics_exports,
+        ttl_check_interval: :timer.seconds(30),
+        global_ttl: :timer.minutes(5)
+      ),
       Plausible.Cache.Adapter.child_spec(:user_agents, :cache_user_agents,
         ttl_check_interval: :timer.seconds(5),
         global_ttl: :timer.minutes(60)

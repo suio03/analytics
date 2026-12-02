@@ -314,199 +314,351 @@ defmodule PlausibleWeb.EconomicsView do
     """
   end
 
-  attr(:usage, :map, required: true)
+  @doc "The page's path for a period (a preset's key, or the two dates of a custom one)."
+  def period_path(site, period, opts \\ []) do
+    query =
+      if period.key == "custom",
+        do: [period: "custom", from: Date.to_iso8601(period.from), to: Date.to_iso8601(period.to)],
+        else: [period: period.key]
+
+    query = if opts[:refresh], do: query ++ [refresh: 1], else: query
+    path(site, "?" <> URI.encode_query(query))
+  end
+
+  @doc "The days a report covers, for the page's subtitle: \"Nov 3 – Dec 2 (UTC days)\"."
+  def period_days(%{"format" => 2}, period) do
+    if period.from == period.to,
+      do: "#{Calendar.strftime(period.from, "%b %-d")} (UTC day)",
+      else:
+        "#{Calendar.strftime(period.from, "%b %-d")} – #{Calendar.strftime(period.to, "%b %-d")} (UTC days)"
+  end
+
+  def period_days(report, _), do: "last #{report["days"]} UTC days"
+
+  attr(:site, :any, required: true)
+  attr(:period, :map, required: true)
+
+  attr(:limited, :boolean,
+    default: false,
+    doc: "The app computes the report itself, only for the last N days"
+  )
 
   @doc """
-  The "Model cost" section: what free and paying users cost over the days the viewer picks (today,
-  yesterday, the last 7 or 28 days, the page's whole window, or any two dates inside it), with a
-  bar per day and what the cost was spent on. The report's per-day rows are embedded as JSON and
-  summed in the browser, so changing the period doesn't ask the app again.
+  The period menu, with the dashboard's presets and a custom range. Every choice is a link (or a
+  GET form), so the period lives in the URL and the whole page follows it.
   """
-  def usage(assigns) do
-    assigns =
-      assign(assigns,
-        json: Jason.encode!(assigns.usage, escape: :html_safe),
-        count: length(assigns.usage["days"])
-      )
+  def period_picker(assigns) do
+    groups =
+      for group <- Plausible.Economics.Period.presets(),
+          group =
+            Enum.reject(group, fn {key, _} ->
+              assigns.limited and key in ["yesterday", "last_month"]
+            end),
+          group != [],
+          do: group
+
+    assigns = assign(assigns, groups: groups, today: Date.utc_today())
 
     ~H"""
-    <div data-economics-usage>
-      <div class="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
-        <span class="flex gap-3">
-          <button
-            :for={
-              {key, label} <- [
-                {"today", "Today"},
-                {"yesterday", "Yesterday"},
-                {"7", "7 days"},
-                {"28", "28 days"},
-                {"all", "All #{@count} days"}
-              ]
-            }
-            type="button"
-            data-usage-preset={key}
-            aria-pressed="false"
-            class="text-gray-500 hover:text-indigo-600 dark:hover:text-indigo-400"
+    <details data-economics-period class="relative">
+      <summary
+        style="list-style: none"
+        class="flex items-center justify-between gap-3 min-w-[11rem] px-3 py-2 rounded-md cursor-pointer select-none bg-gray-100 dark:bg-gray-800 font-medium hover:bg-gray-200 dark:hover:bg-gray-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+      >
+        <span><%= @period.label %></span>
+        <Heroicons.chevron_down class="w-4 h-4 text-gray-500" />
+      </summary>
+      <div class="absolute right-0 z-20 mt-2 w-64 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 shadow-lg divide-y divide-gray-100 dark:divide-gray-700">
+        <div :for={group <- @groups} class="py-1">
+          <a
+            :for={{key, label} <- group}
+            href={path(@site, "?period=#{key}")}
+            aria-current={if key == @period.key, do: "true"}
+            class={[
+              "block px-4 py-2 hover:bg-gray-50 dark:hover:bg-gray-700",
+              if(key == @period.key, do: "font-bold", else: "text-gray-700 dark:text-gray-200")
+            ]}
           >
             <%= label %>
-          </button>
-        </span>
-        <span class="flex items-center gap-2 text-gray-500">
-          <input
-            type="date"
-            data-usage-from
-            aria-label="From (UTC day)"
-            class="rounded-md border-gray-300 dark:border-gray-600 dark:bg-gray-800 py-1 px-2 text-sm"
-          /> to
-          <input
-            type="date"
-            data-usage-to
-            aria-label="To (UTC day)"
-            class="rounded-md border-gray-300 dark:border-gray-600 dark:bg-gray-800 py-1 px-2 text-sm"
-          />
-        </span>
+          </a>
+        </div>
+        <form :if={!@limited} method="get" action={path(@site)} class="px-4 py-3">
+          <input type="hidden" name="period" value="custom" />
+          <p class={["mb-2", if(@period.key == "custom", do: "font-bold")]}>Custom Range</p>
+          <div class="flex items-center gap-2 text-gray-500">
+            <input
+              type="date"
+              name="from"
+              required
+              aria-label="From (UTC day)"
+              value={Date.to_iso8601(@period.from)}
+              min={Date.to_iso8601(@period.first)}
+              max={Date.to_iso8601(@today)}
+              class="w-full rounded-md border-gray-300 dark:border-gray-600 dark:bg-gray-800 py-1 px-2 text-sm"
+            />
+          </div>
+          <div class="mt-2 flex items-center gap-2 text-gray-500">
+            <input
+              type="date"
+              name="to"
+              required
+              aria-label="To (UTC day)"
+              value={Date.to_iso8601(@period.to)}
+              min={Date.to_iso8601(@period.first)}
+              max={Date.to_iso8601(@today)}
+              class="w-full rounded-md border-gray-300 dark:border-gray-600 dark:bg-gray-800 py-1 px-2 text-sm"
+            />
+          </div>
+          <button type="submit" class="button mt-3 w-full justify-center">Apply</button>
+        </form>
       </div>
-      <div data-usage-out></div>
-      <p class="mt-3 text-xs text-gray-500 dark:text-gray-400">
-        UTC days. A cost counts as a paying user's from that account's first paid order on; before it, as a free user's. To go further back, widen the page's window at the top.
-      </p>
-    </div>
-    <script type="application/json" id="economics-usage-data">
-      <%= Phoenix.HTML.raw(@json) %>
-    </script>
+    </details>
+    <style>
+      [data-economics-period] > summary::-webkit-details-marker { display: none; }
+    </style>
     <script>
       (function () {
-        var root = document.querySelector("[data-economics-usage]");
-        var src = document.getElementById("economics-usage-data");
-        if (!root || !src) return;
-        var data;
-        try { data = JSON.parse(src.textContent); } catch (e) { return; }
-        var days = data.days, kinds = data.kinds, rows = data.rows, last = days.length - 1;
-        var from = root.querySelector("[data-usage-from]");
-        var to = root.querySelector("[data-usage-to]");
-        var out = root.querySelector("[data-usage-out]");
-        var FREE = "#f59e0b", PAID = "#6366f1";
-
-        function esc(s) {
-          return String(s).replace(/[&<>"']/g, function (c) {
-            return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
-          });
-        }
-        function usd(n) {
-          if (!n) return "$0";
-          return "$" + (n >= 100 ? Math.round(n).toLocaleString("en-US") : n.toFixed(2));
-        }
-        function count(n, one, many) { return n + " " + (n === 1 ? one : many); }
-        function shortDay(iso) {
-          var d = new Date(iso + "T00:00:00Z");
-          return d.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
-        }
-
-        function compute(a, b) {
-          var r = { free: 0, paid: 0, freeUsers: {}, paidUsers: {}, kinds: kinds.map(function () { return [0, 0]; }), days: [] };
-          for (var d = a; d <= b; d++) r.days.push([0, 0]);
-          rows.forEach(function (x) {
-            if (x[0] < a || x[0] > b) return;
-            r.free += x[3]; r.paid += x[4];
-            r.kinds[x[2]][0] += x[3]; r.kinds[x[2]][1] += x[4];
-            r.days[x[0] - a][0] += x[3]; r.days[x[0] - a][1] += x[4];
-            if (x[1] >= 0 && x[3] > 0) r.freeUsers[x[1]] = 1;
-            if (x[1] >= 0 && x[4] > 0) r.paidUsers[x[1]] = 1;
-          });
-          r.freeUsers = Object.keys(r.freeUsers).length;
-          r.paidUsers = Object.keys(r.paidUsers).length;
-          return r;
-        }
-
-        function tile(label, color, value, note) {
-          return '<div class="p-5"><p class="flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400">' +
-            (color ? '<span class="w-2 h-2 rounded-full" style="background:' + color + '"></span>' : "") + label + "</p>" +
-            '<p class="mt-2 text-2xl font-semibold tabular-nums">' + value + "</p>" +
-            '<p class="mt-2 text-xs text-gray-500 tabular-nums">' + note + "</p></div>";
-        }
-        function perUser(usd_, n) {
-          return n ? count(n, "account", "accounts") + " · " + usd(usd_ / n) + " each" : "No accounts";
-        }
-
-        function render(a, b) {
-          var r = compute(a, b), total = r.free + r.paid, n = b - a + 1;
-          var html = '<div class="grid grid-cols-1 sm:grid-cols-3 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 divide-y sm:divide-y-0 sm:divide-x divide-gray-100 dark:divide-gray-700">' +
-            tile("Free users", FREE, usd(r.free), perUser(r.free, r.freeUsers)) +
-            tile("Paying users", PAID, usd(r.paid), perUser(r.paid, r.paidUsers)) +
-            tile("Total", null, usd(total), n > 1 ? usd(total / n) + " a day over " + n + " days" : (total ? Math.round((r.free / total) * 100) + "% from free users" : "No model cost")) +
-            "</div>";
-
-          if (n > 1) {
-            var top = Math.max.apply(null, r.days.map(function (d) { return d[0] + d[1]; })) || 1;
-            html += '<div class="mt-4 p-5 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800">' +
-              '<div class="flex items-end gap-px h-28">' +
-              r.days.map(function (d, i) {
-                var day = days[a + i];
-                return '<div class="flex-1 h-full flex flex-col justify-end" title="' + esc(shortDay(day) + (a + i === last ? " (so far)" : "") + " · free " + usd(d[0]) + " · paying " + usd(d[1])) + '">' +
-                  '<div style="height:' + ((d[1] / top) * 100).toFixed(1) + "%;background:" + PAID + '"></div>' +
-                  '<div style="height:' + ((d[0] / top) * 100).toFixed(1) + "%;background:" + FREE + '"></div></div>';
-              }).join("") + "</div>" +
-              '<div class="mt-2 flex justify-between text-xs text-gray-500 tabular-nums"><span>' + shortDay(days[a]) + "</span><span>Highest day " + usd(top) + "</span><span>" + shortDay(days[b]) + (b === last ? " · so far" : "") + "</span></div></div>";
-          }
-
-          var order = kinds.map(function (k, i) { return i; }).filter(function (i) { return r.kinds[i][0] + r.kinds[i][1] > 0; })
-            .sort(function (x, y) { return r.kinds[y][0] + r.kinds[y][1] - (r.kinds[x][0] + r.kinds[x][1]); });
-          if (data.labelled && order.length) {
-            html += '<div class="mt-4 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 overflow-x-auto">' +
-              '<table class="w-full text-sm text-left tabular-nums"><thead class="bg-gray-50 dark:bg-gray-850 text-xs text-gray-500 dark:text-gray-400"><tr>' +
-              '<th class="px-5 py-3">Spent on</th><th class="px-4 py-3 text-right">Free users</th><th class="px-4 py-3 text-right">Paying users</th><th class="px-4 py-3 text-right">Total</th><th class="px-4 py-3 text-right">Share</th></tr></thead>' +
-              '<tbody class="divide-y divide-gray-100 dark:divide-gray-700">' +
-              order.map(function (i) {
-                var k = r.kinds[i], sum = k[0] + k[1];
-                return '<tr><td class="px-5 py-3 font-medium">' + esc(kinds[i]) + '</td><td class="px-4 py-3 text-right">' + usd(k[0]) +
-                  '</td><td class="px-4 py-3 text-right">' + usd(k[1]) + '</td><td class="px-4 py-3 text-right">' + usd(sum) +
-                  '</td><td class="px-4 py-3 text-right text-gray-500">' + Math.round((sum / total) * 100) + "%</td></tr>";
-              }).join("") + "</tbody></table></div>";
-          }
-          out.innerHTML = html;
-        }
-
-        function clamp(i) { return Math.min(Math.max(i, 0), last); }
-        function apply(a, b, preset) {
-          a = clamp(a); b = clamp(b);
-          if (a > b) { var t = a; a = b; b = t; }
-          from.value = days[a]; to.value = days[b];
-          root.querySelectorAll("[data-usage-preset]").forEach(function (el) {
-            var on = el.getAttribute("data-usage-preset") === preset;
-            el.setAttribute("aria-pressed", on ? "true" : "false");
-            el.classList.toggle("font-semibold", on);
-            el.classList.toggle("text-indigo-600", on);
-            el.classList.toggle("text-gray-500", !on);
-          });
-          render(a, b);
-        }
-        function preset(name) {
-          if (name === "today") return [last, last];
-          if (name === "yesterday") return [last - 1, last - 1];
-          if (name === "all") return [0, last];
-          return [last - Number(name) + 1, last];
-        }
-        root.querySelectorAll("[data-usage-preset]").forEach(function (el) {
-          var name = el.getAttribute("data-usage-preset");
-          // A preset longer than the page's window would show the same days as "all".
-          if (/^\d+$/.test(name) && Number(name) >= days.length) { el.remove(); return; }
-          if (name === "yesterday" && last < 1) { el.remove(); return; }
-          el.addEventListener("click", function () { var p = preset(name); apply(p[0], p[1], name); });
+        var menu = document.querySelector("[data-economics-period]");
+        if (!menu) return;
+        document.addEventListener("click", function (e) {
+          if (menu.open && !menu.contains(e.target)) menu.open = false;
         });
-        function custom() {
-          if (!from.value || !to.value) return;
-          // A typed date outside the window becomes the window's nearest day.
-          var at = function (v) { return v < days[0] ? 0 : v > days[last] ? last : days.indexOf(v); };
-          var a = at(from.value), b = at(to.value);
-          if (a < 0 || b < 0) return;
-          apply(a, b, "");
+        document.addEventListener("keydown", function (e) {
+          if (e.key === "Escape" && menu.open) { menu.open = false; menu.querySelector("summary").focus(); }
+        });
+      })();
+    </script>
+    """
+  end
+
+  attr(:usage, :map, required: true)
+  attr(:daily, :list, required: true, doc: "The report's rows per day, newest first")
+  attr(:today, :string, default: nil)
+
+  @doc """
+  The "Model cost" section for the page's period: what free and paying users cost, a bar per day
+  (hover for that day's cost, sign-ups, orders and revenue) and what the cost was spent on.
+  """
+  def usage(assigns) do
+    days = Enum.reverse(assigns.daily)
+    total = assigns.usage["free"] + assigns.usage["paid"]
+    top = days |> Enum.map(&(&1["freeUsd"] + &1["paidUsd"])) |> Enum.max(fn -> 0 end)
+
+    assigns = assign(assigns, days: days, total: total, top: top, count: length(days))
+
+    ~H"""
+    <div class="grid grid-cols-1 sm:grid-cols-3 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 divide-y sm:divide-y-0 sm:divide-x divide-gray-100 dark:divide-gray-700">
+      <.cost_tile
+        label="Free users"
+        color="#f59e0b"
+        value={cost(@usage["free"])}
+        note={per_account(@usage["free"], @usage["freeAccounts"])}
+      />
+      <.cost_tile
+        label="Paying users"
+        color="#6366f1"
+        value={cost(@usage["paid"])}
+        note={per_account(@usage["paid"], @usage["paidAccounts"])}
+      />
+      <.cost_tile
+        label="Total"
+        value={cost(@total)}
+        note={
+          cond do
+            @total == 0 -> "No model cost"
+            @count > 1 -> "#{cost(@total / @count)} a day over #{@count} days"
+            true -> "#{pct(@usage["free"] / @total)} from free users"
+          end
         }
-        from.min = to.min = days[0]; from.max = to.max = days[last];
-        from.addEventListener("change", custom);
-        to.addEventListener("change", custom);
-        var first = last >= 7 ? "7" : "all";
-        var p = preset(first);
-        apply(p[0], p[1], first);
+      />
+    </div>
+
+    <div
+      :if={@count > 1}
+      class="mt-4 p-5 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800"
+    >
+      <div class="flex items-end gap-px h-28">
+        <div
+          :for={d <- @days}
+          class="flex-1 h-full flex flex-col justify-end hover:bg-gray-50 dark:hover:bg-gray-700"
+          title={day_title(d, @today)}
+        >
+          <div style={"height:#{bar(d["paidUsd"], @top)}%;background:#6366f1"}></div>
+          <div style={"height:#{bar(d["freeUsd"], @top)}%;background:#f59e0b"}></div>
+        </div>
+      </div>
+      <div class="mt-2 flex justify-between text-xs text-gray-500 tabular-nums">
+        <span><%= day_label(List.first(@days)["day"]) %></span>
+        <span>Highest day <%= cost(@top) %> · hover a bar for that day</span>
+        <span>
+          <%= day_label(List.last(@days)["day"]) %><%= if List.last(@days)["day"] == @today,
+            do: " · so far" %>
+        </span>
+      </div>
+    </div>
+
+    <div
+      :if={@usage["labelled"] and @usage["kinds"] != []}
+      class="mt-4 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 overflow-x-auto"
+    >
+      <table class="w-full text-sm text-left tabular-nums">
+        <thead class="bg-gray-50 dark:bg-gray-850 text-xs text-gray-500 dark:text-gray-400">
+          <tr>
+            <th class="px-5 py-3">Spent on</th>
+            <th class="px-4 py-3 text-right">Free users</th>
+            <th class="px-4 py-3 text-right">Paying users</th>
+            <th class="px-4 py-3 text-right">Total</th>
+            <th class="px-4 py-3 text-right">Share</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-gray-100 dark:divide-gray-700">
+          <tr :for={k <- @usage["kinds"]}>
+            <td class="px-5 py-3 font-medium"><%= k["label"] %></td>
+            <td class="px-4 py-3 text-right"><%= cost(k["free"]) %></td>
+            <td class="px-4 py-3 text-right"><%= cost(k["paid"]) %></td>
+            <td class="px-4 py-3 text-right"><%= cost(k["free"] + k["paid"]) %></td>
+            <td class="px-4 py-3 text-right text-gray-500">
+              <%= pct((k["free"] + k["paid"]) / @total) %>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="mt-3 text-xs text-gray-500 dark:text-gray-400">
+      UTC days. A cost counts as a paying user's from that account's first paid order on; before it, as a free user's.
+    </p>
+    """
+  end
+
+  attr(:label, :string, required: true)
+  attr(:value, :string, required: true)
+  attr(:note, :string, required: true)
+  attr(:color, :string, default: nil)
+
+  defp cost_tile(assigns) do
+    ~H"""
+    <div class="p-5">
+      <p class="flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
+        <span :if={@color} class="w-2 h-2 rounded-full" style={"background:#{@color}"}></span>
+        <%= @label %>
+      </p>
+      <p class="mt-2 text-2xl font-semibold tabular-nums"><%= @value %></p>
+      <p class="mt-2 text-xs text-gray-500 tabular-nums"><%= @note %></p>
+    </div>
+    """
+  end
+
+  @doc "A model cost: cents below $100, whole dollars from there."
+  def cost(n) when n == 0, do: "$0"
+  def cost(n) when n >= 100, do: "$" <> Integer.to_string(round(n))
+  def cost(n), do: "$" <> :erlang.float_to_binary(n / 1, decimals: 2)
+
+  defp per_account(_, 0), do: "No accounts"
+  defp per_account(usd, 1), do: "1 account · #{cost(usd)} each"
+  defp per_account(usd, n), do: "#{n} accounts · #{cost(usd / n)} each"
+
+  defp bar(_, top) when top == 0, do: 0
+  defp bar(n, top), do: Float.round(n / top * 100, 1)
+
+  defp day_label(iso), do: iso |> Date.from_iso8601!() |> Calendar.strftime("%b %-d")
+
+  defp day_title(d, today) do
+    plural = fn n, one, many -> "#{n} #{if n == 1, do: one, else: many}" end
+
+    Enum.join(
+      [
+        day_label(d["day"]) <> if(d["day"] == today, do: " (so far)", else: ""),
+        "free #{cost(d["freeUsd"])}",
+        "paying #{cost(d["paidUsd"])}",
+        plural.(d["signups"], "sign-up", "sign-ups"),
+        plural.(d["orders"], "order", "orders"),
+        "revenue #{usd(d["revenue"])}"
+      ],
+      " · "
+    )
+  end
+
+  attr(:payers, :list, required: true)
+
+  @doc "The paying users' source filter: every source in the list with how many accounts it has."
+  def payer_filter(assigns) do
+    sources =
+      assigns.payers
+      |> Enum.frequencies_by(& &1["source"])
+      |> Enum.sort_by(fn {key, n} -> {-n, key} end)
+      |> Enum.map(fn {key, n} -> {key, elem(source_meta(key), 0), n} end)
+
+    assigns = assign(assigns, sources: sources)
+
+    ~H"""
+    <div :if={length(@sources) > 1} class="mb-3 flex items-center gap-2 text-sm">
+      <label for="economics-payer-source" class="text-gray-500 dark:text-gray-400">Source</label>
+      <select
+        id="economics-payer-source"
+        data-payer-source
+        class="rounded-md border-gray-300 dark:border-gray-600 dark:bg-gray-800 py-1 pl-2 pr-8 text-sm"
+      >
+        <option value="">All sources · <%= length(@payers) %></option>
+        <option :for={{key, label, n} <- @sources} value={key}><%= label %> · <%= n %></option>
+      </select>
+    </div>
+    """
+  end
+
+  @doc """
+  Pages the paying users table in the browser, #{15} accounts a page, and applies the source
+  filter; every row is in the page, so neither asks the app again.
+  """
+  def payer_pager(assigns) do
+    ~H"""
+    <div data-payer-pager class="hidden mt-3">
+      <div class="flex items-center justify-between text-sm text-gray-500 dark:text-gray-400">
+        <span data-payer-count class="tabular-nums"></span>
+        <span class="flex gap-2">
+          <button
+            type="button"
+            data-payer-prev
+            class="px-3 py-1 rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 hover:text-indigo-600 disabled:opacity-40 disabled:hover:text-gray-500"
+          >
+            Previous
+          </button>
+          <button
+            type="button"
+            data-payer-next
+            class="px-3 py-1 rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 hover:text-indigo-600 disabled:opacity-40 disabled:hover:text-gray-500"
+          >
+            Next
+          </button>
+        </span>
+      </div>
+    </div>
+    <script>
+      (function () {
+        var PAGE = 15;
+        var rows = Array.prototype.slice.call(document.querySelectorAll("[data-payer-row]"));
+        var pager = document.querySelector("[data-payer-pager]");
+        if (!rows.length || !pager) return;
+        var select = document.querySelector("[data-payer-source]");
+        var count = pager.querySelector("[data-payer-count]");
+        var prev = pager.querySelector("[data-payer-prev]");
+        var next = pager.querySelector("[data-payer-next]");
+        var page = 0;
+        function draw() {
+          var source = select ? select.value : "";
+          var shown = rows.filter(function (r) { return !source || r.getAttribute("data-source") === source; });
+          var pages = Math.max(Math.ceil(shown.length / PAGE), 1);
+          page = Math.min(Math.max(page, 0), pages - 1);
+          rows.forEach(function (r) { r.classList.add("hidden"); });
+          shown.slice(page * PAGE, (page + 1) * PAGE).forEach(function (r) { r.classList.remove("hidden"); });
+          pager.classList.toggle("hidden", shown.length <= PAGE);
+          count.textContent = (page * PAGE + 1) + "–" + Math.min((page + 1) * PAGE, shown.length) + " of " + shown.length;
+          prev.disabled = page === 0;
+          next.disabled = page >= pages - 1;
+        }
+        prev.addEventListener("click", function () { page--; draw(); });
+        next.addEventListener("click", function () { page++; draw(); });
+        if (select) select.addEventListener("change", function () { page = 0; draw(); });
+        draw();
       })();
     </script>
     """

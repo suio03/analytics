@@ -6,15 +6,30 @@ defmodule PlausibleWeb.EconomicsController do
   plug(PlausibleWeb.Plugs.AuthorizeSiteAccess, [:owner, :admin, :super_admin])
   plug(:private_response)
 
-  @default_days 28
+  def index(conn, %{"refresh" => _} = params) do
+    site = conn.assigns.site
+    period = Economics.Period.resolve(params)
+
+    if source = Economics.source(site.id),
+      do: Economics.fetch(source, period.from, period.to, site.timezone, refresh: true)
+
+    query =
+      params
+      |> Map.take(~w(period from to days))
+      |> Map.filter(fn {_, v} -> is_binary(v) end)
+      |> URI.encode_query()
+
+    path = "/#{URI.encode_www_form(site.domain)}/economics"
+    redirect(conn, to: if(query == "", do: path, else: path <> "?" <> query))
+  end
 
   def index(conn, params) do
     site = conn.assigns.site
     source = Economics.source(site.id)
-    days = days(params["days"])
+    period = Economics.Period.resolve(params)
 
     {report, error} =
-      case source && Economics.fetch(source, days, site.timezone) do
+      case source && Economics.fetch(source, period.from, period.to, site.timezone) do
         nil -> {nil, nil}
         {:ok, report} -> {report, nil}
         {:error, message} -> {nil, message}
@@ -25,7 +40,7 @@ defmodule PlausibleWeb.EconomicsController do
       source: source,
       report: report,
       error: error,
-      days: days
+      period: period
     )
   end
 
@@ -47,15 +62,6 @@ defmodule PlausibleWeb.EconomicsController do
         conn |> put_status(422) |> render_settings(message)
     end
   end
-
-  defp days(param) when is_binary(param) do
-    case Integer.parse(param) do
-      {n, ""} when n in 7..180 -> n
-      _ -> @default_days
-    end
-  end
-
-  defp days(_), do: @default_days
 
   defp render_settings(conn, error \\ nil) do
     render(conn, "settings.html",
