@@ -1415,7 +1415,12 @@ defmodule PlausibleWeb.Api.StatsController do
 
   def current_visitors(conn, %{"split" => "traffic"}) do
     site = conn.assigns[:site]
-    json(conn, Stats.current_visitors_by_traffic(site))
+    counts =
+      site
+      |> Stats.current_visitors_by_traffic()
+      |> Map.put(:today, Plausible.Stats.CurrentVisitors.today_visitors(site))
+
+    json(conn, counts)
   end
 
   def current_visitors(conn, _) do
