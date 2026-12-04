@@ -36,34 +36,6 @@ defmodule Plausible.Stats.CurrentVisitors do
     %{human: human, suspicious: suspicious, bot: bot}
   end
 
-  @doc """
-  Unique human visitors since midnight in the site's timezone, up to now.
-  """
-  @spec today_visitors(Plausible.Site.t()) :: non_neg_integer
-  def today_visitors(site) do
-    today = site.timezone |> DateTime.now!() |> DateTime.to_date()
-
-    local_midnight =
-      case DateTime.new(today, ~T[00:00:00], site.timezone) do
-        {:ok, dt} -> dt
-        {:ambiguous, first, _second} -> first
-        {:gap, _before, just_after} -> just_after
-      end
-
-    midnight =
-      local_midnight
-      |> DateTime.shift_zone!("Etc/UTC")
-      |> DateTime.to_naive()
-
-    ClickhouseRepo.one(
-      from e in "events_v2",
-        where: e.site_id == ^site.id,
-        where: e.timestamp >= ^midnight,
-        where: e.traffic == 0,
-        select: uniq(e.user_id)
-    )
-  end
-
   defp base_query(site, duration) do
     first_datetime =
       NaiveDateTime.utc_now()

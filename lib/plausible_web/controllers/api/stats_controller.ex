@@ -123,7 +123,8 @@ defmodule PlausibleWeb.Api.StatsController do
         comparison_labels: comparison_result && label_timeseries(comparison_result, nil),
         present_index: present_index,
         full_intervals: full_intervals,
-        traffic_plot: traffic_plot(site, query, metric, labels)
+        traffic_plot: traffic_plot(site, query, metric, labels),
+        cumulative_plot: cumulative_plot(site, query, metric, labels, present_index)
       })
     else
       {:error, message} when is_binary(message) -> bad_request(conn, message)
@@ -151,6 +152,25 @@ defmodule PlausibleWeb.Api.StatsController do
   end
 
   defp traffic_plot(_site, _query, _metric, _labels), do: nil
+
+  # Unique visitors from the start of the day up to the end of each hour, aligned
+  # with `labels` (nil after the present hour). Only for an unfiltered hourly
+  # graph of one day; shown in the main graph's tooltip.
+  defp cumulative_plot(
+         site,
+         %Query{interval: "hour", filters: []} = query,
+         :visitors,
+         labels,
+         present_index
+       ) do
+    date_range = Query.date_range(query)
+
+    if date_range.first == date_range.last do
+      Plausible.Stats.CumulativeVisitors.by_hour(site, query, labels, present_index)
+    end
+  end
+
+  defp cumulative_plot(_site, _query, _metric, _labels, _present_index), do: nil
 
   defp plot_timeseries(timeseries, metric) do
     Enum.map(timeseries, fn row ->
@@ -1415,13 +1435,7 @@ defmodule PlausibleWeb.Api.StatsController do
 
   def current_visitors(conn, %{"split" => "traffic"}) do
     site = conn.assigns[:site]
-
-    counts =
-      site
-      |> Stats.current_visitors_by_traffic()
-      |> Map.put(:today, Plausible.Stats.CurrentVisitors.today_visitors(site))
-
-    json(conn, counts)
+    json(conn, Stats.current_visitors_by_traffic(site))
   end
 
   def current_visitors(conn, _) do

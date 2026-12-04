@@ -60,6 +60,39 @@ defmodule PlausibleWeb.Api.StatsController.MainGraphTest do
       assert plot == [1] ++ zeroes ++ [1]
     end
 
+    test "counts unique visitors so far in the day, each in the hour first seen", %{
+      conn: conn,
+      site: site
+    } do
+      populate_stats(site, [
+        build(:pageview, user_id: 1, timestamp: ~N[2021-01-01 00:10:00]),
+        build(:pageview, user_id: 1, timestamp: ~N[2021-01-01 02:10:00]),
+        build(:pageview, user_id: 2, timestamp: ~N[2021-01-01 02:20:00]),
+        build(:pageview, user_id: 3, timestamp: ~N[2021-01-01 02:30:00], traffic: 2)
+      ])
+
+      conn =
+        get(
+          conn,
+          "/api/stats/#{site.domain}/main-graph?period=day&date=2021-01-01&metric=visitors&interval=hour"
+        )
+
+      assert %{"plot" => plot, "cumulative_plot" => cumulative} = json_response(conn, 200)
+
+      assert Enum.take(plot, 3) == [1, 0, 2]
+      assert cumulative == [1, 1] ++ List.duplicate(2, 22)
+    end
+
+    test "has no cumulative series for several days", %{conn: conn, site: site} do
+      conn =
+        get(
+          conn,
+          "/api/stats/#{site.domain}/main-graph?period=7d&date=2021-01-07&metric=visitors&interval=hour"
+        )
+
+      assert %{"cumulative_plot" => nil} = json_response(conn, 200)
+    end
+
     test "returns empty plot with no native data and recently imported from ga in realtime graph",
          %{conn: conn, site: site} do
       populate_stats(site, [

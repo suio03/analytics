@@ -52,7 +52,10 @@ const buildTooltipData = function(query, graphData, metric, tooltipModel) {
   const suspicious = index !== undefined ? (graphData.traffic_plot?.suspicious?.[index] || 0) : 0
   const bots = index !== undefined ? (graphData.traffic_plot?.bot?.[index] || 0) : 0
 
-  return { label, formattedValue, comparisonLabel, formattedComparisonValue, comparisonDifference, suspicious, bots, metricFormatter }
+  const cumulative = index !== undefined ? graphData.cumulative_plot?.[index] : undefined
+  const formattedCumulative = typeof cumulative === 'number' ? metricFormatter(cumulative) : null
+
+  return { label, formattedValue, comparisonLabel, formattedComparisonValue, comparisonDifference, suspicious, bots, metricFormatter, formattedCumulative }
 }
 
 export default function GraphTooltip(graphData, metric, query) {
@@ -104,6 +107,12 @@ export default function GraphTooltip(graphData, metric, query) {
                 <span>${tooltipData.label}</span>
               </span>
               <span class="text-base font-bold">${tooltipData.formattedValue}</span>
+            </div>` : ''}
+
+            ${tooltipData.label && tooltipData.formattedCumulative !== null ?
+            `<div class="flex flex-row justify-between items-center text-sm text-gray-300">
+              <span class="mr-4 pl-4">Today so far</span>
+              <span class="font-bold">${tooltipData.formattedCumulative}</span>
             </div>` : ''}
 
             ${tooltipData.comparisonLabel ?

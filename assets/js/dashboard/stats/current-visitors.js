@@ -17,13 +17,9 @@ export default function CurrentVisitors({ tooltipBoundary }) {
 
   const updateCount = useCallback(() => {
     api
-      .get(
-        `/api/stats/${encodeURIComponent(site.domain)}/current-visitors`,
-        {},
-        {
-          split: 'traffic'
-        }
-      )
+      .get(`/api/stats/${encodeURIComponent(site.domain)}/current-visitors`, {}, {
+        split: 'traffic'
+      })
       .then((res) => setCurrentVisitors(res))
   }, [site.domain])
 
@@ -40,7 +36,6 @@ export default function CurrentVisitors({ tooltipBoundary }) {
   }, [query, updateCount])
 
   const humans = currentVisitors?.human ?? 0
-  const today = currentVisitors?.today
   const nonHumans =
     (currentVisitors?.suspicious ?? 0) + (currentVisitors?.bot ?? 0)
 
@@ -71,27 +66,20 @@ export default function CurrentVisitors({ tooltipBoundary }) {
           search={(prev) => ({ ...prev, period: 'realtime' })}
           className="block ml-1 md:ml-2 mr-auto text-xs md:text-sm font-bold text-gray-500 dark:text-gray-300"
         >
-          <span className="block">
-            <svg
-              className="inline w-2 mr-1 md:mr-2 text-green-500 fill-current"
-              viewBox="0 0 16 16"
-              xmlns="http://www.w3.org/2000/svg"
-            >
-              <circle cx="8" cy="8" r="8" />
-            </svg>
-            {humans}{' '}
-            <span className="hidden sm:inline-block">
-              current visitor{humans === 1 ? '' : 's'}
-            </span>
-            {nonHumans > 0 && (
-              <span className="ml-1 font-normal text-gray-400 dark:text-gray-500">
-                +{nonHumans} bot{nonHumans === 1 ? '' : 's'}
-              </span>
-            )}
+          <svg
+            className="inline w-2 mr-1 md:mr-2 text-green-500 fill-current"
+            viewBox="0 0 16 16"
+            xmlns="http://www.w3.org/2000/svg"
+          >
+            <circle cx="8" cy="8" r="8" />
+          </svg>
+          {humans}{' '}
+          <span className="hidden sm:inline-block">
+            current visitor{humans === 1 ? '' : 's'}
           </span>
-          {typeof today === 'number' && (
-            <span className="block pl-3 md:pl-4 text-xs font-normal text-gray-400 dark:text-gray-500">
-              {today} visitor{today === 1 ? '' : 's'} today
+          {nonHumans > 0 && (
+            <span className="ml-1 font-normal text-gray-400 dark:text-gray-500">
+              +{nonHumans} bot{nonHumans === 1 ? '' : 's'}
             </span>
           )}
         </AppNavigationLink>

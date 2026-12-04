@@ -154,8 +154,7 @@ defmodule PlausibleWeb.Api.StatsController.TrafficTest do
         build(:pageview, user_id: 1, timestamp: now),
         build(:pageview, user_id: 2, timestamp: now, traffic: 1),
         build(:pageview, user_id: 3, timestamp: now, traffic: 2),
-        build(:pageview, user_id: 4, timestamp: now, traffic: 2),
-        build(:pageview, user_id: 5, timestamp: NaiveDateTime.shift(now, day: -1))
+        build(:pageview, user_id: 4, timestamp: now, traffic: 2)
       ])
 
       assert conn
@@ -164,12 +163,7 @@ defmodule PlausibleWeb.Api.StatsController.TrafficTest do
 
       assert conn
              |> get("/api/stats/#{site.domain}/current-visitors?split=traffic")
-             |> json_response(200) == %{
-               "human" => 1,
-               "suspicious" => 1,
-               "bot" => 2,
-               "today" => 1
-             }
+             |> json_response(200) == %{"human" => 1, "suspicious" => 1, "bot" => 2}
     end
   end
 
