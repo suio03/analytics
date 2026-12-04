@@ -1415,6 +1415,7 @@ defmodule PlausibleWeb.Api.StatsController do
 
   def current_visitors(conn, %{"split" => "traffic"}) do
     site = conn.assigns[:site]
+
     counts =
       site
       |> Stats.current_visitors_by_traffic()
