@@ -6,7 +6,7 @@ defmodule Plausible.Stats.CumulativeVisitors do
   """
   use Plausible.ClickhouseRepo
   use Plausible.Stats.SQL.Fragments
-  import Ecto.Query, only: [subquery: 1]
+  import Ecto.Query, only: [from: 2, subquery: 1]
 
   alias Plausible.Stats.SQL.WhereBuilder
 
